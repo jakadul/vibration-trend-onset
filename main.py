@@ -1,4 +1,13 @@
 import json, math, os, sys
+SPG = 3; SPC = 0
+AMPF = 1
+TAUS = []
+SPN = 0
+RG = 8; RO = 0
+ISA = 1; ID = 0.5; IDR = 0; IB = 1
+ROM = 0
+GN = 2; GT = 0.3
+MODE = 1; RF = 1; OVX = 0; RAMPS = [0, 2, 5]
 from bisect import bisect_left
 SPK = 1; SPI = 2
 RW = 0.5; RT1 = 0.5; RT2 = 0.1
@@ -46,11 +55,18 @@ def solve(T, V):
     for i in range(n):
         if inact[i]:
             run += 1; continue
-        if lastT is None or T[i] - lastT > 3 or run > 1:
+        if lastT is None or T[i] - lastT > RG or run > 1:
             rs.append(T[i])
         run = 0
         lastT = T[i]
         pts.append(i)
+    keep = []
+    for k, i in enumerate(pts):
+        b1 = [L[j] for j in pts[max(0, k - GN):k]]; b2 = [L[j] for j in pts[k + 1:k + 1 + GN]]
+        if not b1 or not b2 or min(abs(L[i] - med(b1)), abs(L[i] - med(b2))) < GT:
+            keep.append(i)
+    rs = [r for r in rs if r in set(T[i] for i in keep)] if RO else rs
+    pts = keep
     drop = set()
     PT = [T[i] for i in pts]
     for r in rs:
@@ -59,12 +75,6 @@ def solve(T, V):
             ref2 = med([L[i] for i in pts[p1:p2]])
             drop |= {i for i in pts[p0:p1] if L[i] > ref2 + 0.08}
     pts = [i for i in pts if i not in drop]
-    keep = []
-    for k, i in enumerate(pts):
-        nb = [L[j] for j in pts[max(0, k - 3):k] + pts[k + 1:k + 4]]
-        if abs(L[i] - med(nb)) < 0.35:
-            keep.append(i)
-    pts = keep
     t = [T[i] for i in pts]; y = [L[i] for i in pts]
     m = len(t)
     if m < 8:
@@ -121,7 +131,12 @@ def solve(T, V):
         outside = sorted(by[:i] + by[j:])
         hi = outside[int(0.9 * (len(outside) - 1))]
         inner = sorted(by[i:j])
-        if med(inner) - hi > th * SPK and sse(0, nb) - bs[0] > SPI * noise * noise * nb:
+        ts_ = bt[i]
+        lowt = [T[k] for k in range(n) if low[k] and ts_ - SPG <= T[k] <= ts_]
+        prev_act = [x for x in t if ts_ - SPG <= x < ts_]
+        if SPC and (lowt or not prev_act):
+            pass
+        elif med(inner) - hi > th * SPK and sse(0, nb) - bs[0] > SPI * noise * noise * (nb if SPN == 0 else SPN):
             a = med(by[:i]); ahi = sorted(by[:i])[int(QH * (i - 1))]
             kap, hh = th * KAP, th * HH
             s = 0.0; st = 0
@@ -170,18 +185,58 @@ def solve(T, V):
     q = [(x, v) for x, v in zip(bt, by) if x >= w0]
     sl = med([(q[j][1] - q[i][1]) / (q[j][0] - q[i][0]) for i in range(len(q)) for j in range(i + 1, len(q)) if q[j][0] - q[i][0] > 1]) if len(q) > 2 else 0
     rise = sl * (tl - w0)
-    if rise > max(th * RT1, RT2 * e):
-        bc = (1e18, onset)
-        for c in range(2, nb - 3):
-            if bt[c] - bt[0] < 6: continue
-            pa = med(by[:c]) if RL1 else sum(by[:c]) / c
-            cc = sum(abs(v - pa) ** PW for v in by[:c])
-            dt = [x - bt[c] for x in bt[c:]]
-            for p in POWS:
-                num = sum((v - pa) * d ** p for v, d in zip(by[c:], dt)); den = sum(d ** (2 * p) for d in dt) + 1e-12
-                sl = num / den
-                cost = cc + sum(abs(v - pa - sl * d ** p) ** PW for v, d in zip(by[c:], dt))
-                if cost < bc[0]: bc = (cost, bt[c])
+    bc = (1e18, onset); bst = 1e18
+    for c in range(2, nb - 3):
+        if bt[c] - bt[0] < 6: continue
+        pre = by[:c]
+        pa = med(pre)
+        cc = sum(abs(v - pa) for v in pre)
+        dt = [x - bt[c] for x in bt[c:]]
+        po = by[c:]
+        for p in POWS + TAUS:
+            fs = [d ** p for d in dt] if p > 0 else [math.log(1 - d / p) for d in dt]
+            num = sum((v - pa) * f for v, f in zip(po, fs)); den = sum(f * f for f in fs) + 1e-12
+            s_ = num / den
+            cost = cc + sum(abs(v - pa - s_ * f) for v, f in zip(po, fs))
+            if cost < bc[0]: bc = (cost, bt[c])
+            if AMPF and p > 0:
+                rel = [math.exp(v - pa) - 1 for v in po]
+                s2 = sum(r * f for r, f in zip(rel, fs)) / den
+                if s2 > 0:
+                    cost = cc + sum(abs(v - pa - math.log(1 + s2 * f)) for v, f in zip(po, fs))
+                    if cost < bc[0]: bc = (cost, bt[c])
+        for r in RAMPS:
+            pl = [v for v, d in zip(po, dt) if d >= r + OVX]
+            if len(pl) < 3: continue
+            pb = med(pl)
+            cost = cc + sum(abs(v - (pa + (pb - pa) * min(1, d / r) if r else pb)) for v, d in zip(po, dt) if d < r or d >= r + OVX) + \
+                sum(min(abs(v - pb), abs(v - pb) * 0.3) if v > pb else abs(v - pb) for v, d in zip(po, dt) if r <= d < r + OVX)
+            if cost < bst: bst = cost
+    if MODE == 0:
+        isr = rise > max(th * RT1, RT2 * e)
+    elif MODE == 1:
+        isr = bc[0] < bst * RF
+    else:
+        isr = bc[0] < bst * RF and rise > max(th * RT1, RT2 * e) * 0.5
+    if isr:
+        # isotonic (non-decreasing) fit; onset = where it first clears the start level by ID
+        blocks = []
+        for v in by:
+            blocks.append([v, 1])
+            while len(blocks) > 1 and blocks[-2][0] > blocks[-1][0]:
+                v2, n2 = blocks.pop(); blocks[-1] = [(blocks[-1][0] * blocks[-1][1] + v2 * n2) / (blocks[-1][1] + n2), blocks[-1][1] + n2]
+        iso = []
+        for v, k in blocks: iso += [v] * k
+        a0 = iso[0] if ISA == 0 else med([v for v, x in zip(iso, bt) if x <= bt[0] + 8])
+        ci = next((i for i in range(nb) if iso[i] > a0 + ID * th + IDR * e), nb - 1)
+        ion = bt[max(0, ci - 1)] if IB else bt[ci]
+        if ROM == 4: return 'sustained_rise', ion
+        if ROM == 5: return 'sustained_rise', (ion + bc[1]) / 2
+        if ROM == 6: return 'sustained_rise', min(ion, bc[1])
+        if ROM == 7: return 'sustained_rise', max(ion, bc[1])
+        if ROM == 1: return 'sustained_rise', onset
+        if ROM == 2: return 'sustained_rise', (onset + bc[1]) / 2
+        if ROM == 3: return 'sustained_rise', max(onset, bc[1])
         return 'sustained_rise', bc[1]
     return 'step_stable', onset
 
