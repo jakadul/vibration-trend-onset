@@ -1,4 +1,7 @@
 import json, math, os, sys
+FB = 1; FBW = 3
+SPQ = 0.9
+TC2 = 2; CB = 0.15
 SPG = 3; SPC = 0
 AMPF = 1
 TAUS = []
@@ -43,7 +46,7 @@ def solve(T, V):
         lv = med(prev)
         if L[ai[-k - 1]] - lv < 0.12 and min(tailv) - lv > max(0.2, 4 * med([abs(x - lv) for x in prev])):
             hist = [L[i] for i in ai[:-k]]
-            if sum(1 for x in hist if x > min(tailv) - 0.05) <= 2 and T[ai[-1]] - (T[ai[-k - 1]] + T[ai[-k]]) / 2 < 7 \
+            if abs(lv - med(hist)) < CB and sum(1 for x in hist if x > min(tailv) - 0.05) <= 2 and T[ai[-1]] - (T[ai[-k - 1]] + T[ai[-k]]) / 2 < 7 \
                     and T[ai[-k]] - T[ai[-k - 1]] < 3:
                 return 'insufficient_data', None
             break
@@ -129,7 +132,7 @@ def solve(T, V):
     if bs is not None:
         _, i, j = bs
         outside = sorted(by[:i] + by[j:])
-        hi = outside[int(0.9 * (len(outside) - 1))]
+        hi = outside[int(SPQ * (len(outside) - 1))]
         inner = sorted(by[i:j])
         ts_ = bt[i]
         lowt = [T[k] for k in range(n) if low[k] and ts_ - SPG <= T[k] <= ts_]
@@ -174,11 +177,15 @@ def solve(T, V):
     onset = bt[c]
     nel = sum(1 for x in t if x >= bt[c])
     if tl - bt[c] < 7 and nel <= 5:
-        return 'insufficient_data', None
+        return ('insufficient_data', None) if e > TC2 * th else ('no_change', None)
     if e < 0.5 * peak or e + a < ahi + th * 0.5:
         el = [x for v, x in zip(P, pt) if v - a > max(th, 0.5 * peak)]
         if len(el) < 2 or el[-1] - el[0] < 1:
             return 'no_change', None
+        if FB:
+            outv = sorted(v for v, x in zip(by, bt) if x < el[0] - 1 or x > el[-1] + FBW)
+            if outv and max(P) - outv[int(0.9 * (len(outv) - 1))] < th * FB:
+                return 'no_change', None
         return 'spike_recovery', onset
     sp = tl - bt[c]
     w0 = tl - sp * RW
